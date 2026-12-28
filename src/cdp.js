@@ -392,8 +392,9 @@ export async function attach(tabId) {
  * mid-animation. Cheap on a still page: the first two reads agree and it
  * returns after one poll interval.
  */
-export async function settleViewport(tabId, { budgetMs = 1200, pollMs = 60 } = {}) {
-  const deadline = Date.now() + budgetMs;
+export async function settleViewport(tabId, { budgetMs = 1200, pollMs = 60, minWaitMs = 180 } = {}) {
+  const started = Date.now();
+  const deadline = started + budgetMs;
   let previous = null;
   while (Date.now() < deadline) {
     let current;
@@ -402,7 +403,8 @@ export async function settleViewport(tabId, { budgetMs = 1200, pollMs = 60 } = {
     } catch (_) {
       return null; // detached or navigating; the caller's own guards cover it
     }
-    if (previous && previous.width === current.width && previous.height === current.height) {
+    if (previous && previous.width === current.width && previous.height === current.height
+        && (Date.now() - started) >= minWaitMs) {
       return current;
     }
     previous = current;
@@ -498,6 +500,65 @@ export async function getViewport(tabId) {
  * origin and whose pixel (px, py) is CSS viewport pixel (px, py). The
  * devicePixelRatio conversion step disappears completely.
  */
+/**
+ * Choose a model-friendly screenshot resolution matching KORMo-Web's trained
+ * sizes (1280x720 / 1280x1000). On Retina displays (DPR=2) Chromium's
+ * Page.captureScreenshot with clip.scale=1 still outputs 2x device pixels
+ * (e.g. 2336x2544), and sending >1000px-tall screenshots to KORMo-Web-9B via
+ * oMLX causes severe vertical coordinate drift (+40~55px downward). Resizing
+ * to 1280x720 or 1280x1000 keeps norm1000 coordinates 1:1 proportional to the
+ * real CSS viewport while restoring sub-pixel grounding accuracy and cutting
+ * vision prompt tokens by ~33%.
+ */
+export function chooseModelScreenshotSize(vpWidth, vpHeight) {
+  const w = Math.max(1, Math.round(vpWidth));
+  const h = Math.max(1, Math.round(vpHeight));
+  const aspect = w / h;
+  if (aspect >= 1.5 && aspect <= 2.2) return { width: 1280, height: 720 };
+  if (aspect >= 0.7 && aspect < 1.5) return { width: 1280, height: 1000 };
+  const scale = Math.min(1280 / w, 1000 / h, 1);
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
+function bytesToBase64(bytes) {
+  const chunkSize = 0x8000;
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
+
+async function resizeScreenshotBase64(base64, format, targetWidth, targetHeight) {
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') {
+    return { base64, resized: false };
+  }
+  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const raw = atob(base64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mime });
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (bitmap.width === targetWidth && bitmap.height === targetHeight) {
+      return { base64, resized: false };
+    }
+    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+    const outBlob = await canvas.convertToBlob({ type: mime });
+    const outBytes = new Uint8Array(await outBlob.arrayBuffer());
+    return { base64: bytesToBase64(outBytes), resized: true };
+  } finally {
+    bitmap.close();
+  }
+}
+
 export async function screenshot(tabId, format = 'png') {
   requireAttached(tabId);
   const vp = await getViewport(tabId);
@@ -513,12 +574,15 @@ export async function screenshot(tabId, format = 'png') {
     captureBeyondViewport: false,
     fromSurface: true,
   });
+  const target = chooseModelScreenshotSize(vp.width, vp.height);
+  const { base64 } = await resizeScreenshotBase64(result.data, format, target.width, target.height);
   return {
-    base64: result.data,
+    base64,
     format,
     // pageX/pageY ride along so the caller can detect that the view moved
     // between this screenshot and the action decided from it.
     viewport: { width: vp.width, height: vp.height, pageX: vp.pageX, pageY: vp.pageY },
+    modelScreen: target,
   };
 }
 

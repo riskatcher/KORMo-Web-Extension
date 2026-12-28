@@ -2795,14 +2795,11 @@ async function runLoop() {
       }
       setStatus('running', 'running');
       const pixels = pngDimensions(shot.base64);
+      const modelScreen = shot.modelScreen || { width: shot.viewport.width, height: shot.viewport.height };
       log('system', `뷰포트 ${shot.viewport.width}×${shot.viewport.height} CSS px` +
-        (pixels ? `, 스크린샷 ${pixels.width}×${pixels.height} px.` : '.'));
-      if (stepNo === 1 && pixels && (pixels.width !== shot.viewport.width || pixels.height !== shot.viewport.height)) {
-        log('warn', `실제 스크린샷은 ${pixels.width}×${pixels.height}px로 CSS 뷰포트 ${shot.viewport.width}×${shot.viewport.height}과 다릅니다. 저장한 HTML에서 좌표 위치를 확인하세요.`);
-      }
-      if (stepNo === 1 && !((shot.viewport.width === 1280 && shot.viewport.height === 720) ||
-          (shot.viewport.width === 1280 && shot.viewport.height === 1000))) {
-        log('warn', '현재 화면 크기가 학습 화면(1280×720, 1280×1000)과 다릅니다. 좌표는 화면 비율로 변환됩니다.');
+        (pixels ? `, 모델 입력 ${pixels.width}×${pixels.height} px.` : '.'));
+      if (stepNo === 1 && pixels && (pixels.width !== modelScreen.width || pixels.height !== modelScreen.height)) {
+        log('warn', `실제 스크린샷은 ${pixels.width}×${pixels.height}px로 모델 입력 ${modelScreen.width}×${modelScreen.height}과 다릅니다. 저장한 HTML에서 좌표 위치를 확인하세요.`);
       }
 
       // The mock keeps the Phase-1 JSON shape (and the Scenario box with it);
@@ -2824,7 +2821,7 @@ async function runLoop() {
         action = parseModelOutput(raw);
       } else {
         const body = buildProfileRequest({
-          screen: shot.viewport,
+          screen: modelScreen,
           url: pageUrl,
           title: pageTitle,
           tabs,
@@ -2937,7 +2934,7 @@ async function runLoop() {
           url: pageUrl,
           title: pageTitle,
           tabs,
-          screen: { width: shot.viewport.width, height: shot.viewport.height },
+          screen: { width: modelScreen.width, height: modelScreen.height },
         });
         recordTrajectoryStep({ stepNo, shot, action, reply, detail: terminalDetail(action),
           result: verdict.text, pageUrl, pageTitle, tabId, point: null, endPoint: null });
@@ -3257,7 +3254,7 @@ async function runLoop() {
         url: pageUrl,
         title: pageTitle,
         tabs,
-        screen: { width: shot.viewport.width, height: shot.viewport.height },
+        screen: { width: modelScreen.width, height: modelScreen.height },
       });
       recordTrajectoryStep({ stepNo, shot, action, reply, detail, result, pageUrl, pageTitle, tabId, point, endPoint });
       step += 1;
